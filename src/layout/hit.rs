@@ -51,6 +51,13 @@ impl Layout {
     pub fn hit_line(&self, index: usize, x: f32) -> Pos {
         let line = &self.lines[index];
         let max = self.line_max(index);
+        // After the last character of a line that does not end with a space,
+        // the caret is at the start of the next line.
+        let max = if line.last || line.break_is_space {
+            max
+        } else {
+            line.end - line.start
+        };
         let mut best = 0;
         let mut best_distance = f32::INFINITY;
         for k in 0..=max {

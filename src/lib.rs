@@ -54,6 +54,7 @@ pub mod layout;
 pub mod markdown;
 pub mod page;
 pub mod render;
+pub mod shape;
 pub mod style;
 pub mod zoom;
 
@@ -78,6 +79,7 @@ pub use images::{
 pub use keyboard::{Key, Modifiers, Named, ScrollDelta};
 pub use markdown::normalize;
 pub use page::{IsoSeries, Margins, Measure, Orientation, PageSize, Paper, ParseError, Unit};
+pub use shape::{ShapedChar, Shaper};
 pub use style::{EditorStyle, Palette, Typography};
 pub use zoom::{KeyBinding, ZoomSettings, ZoomShortcuts};
 

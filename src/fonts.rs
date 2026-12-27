@@ -4,7 +4,9 @@
 //! files it draws with to [`Fonts::new`]. Measuring with the same files keeps
 //! the caret, selection and mouse hit-testing exact.
 
+use crate::shape::Shaper;
 use ab_glyph::{Font as _, FontRef};
+use std::sync::Arc;
 
 /// A concrete font face. The discriminant is the index into the array given
 /// to [`Fonts::new`].
@@ -37,6 +39,7 @@ impl Face {
 pub struct Fonts {
     faces: Vec<FontRef<'static>>,
     units_per_em: Vec<f32>,
+    shaper: Option<Arc<dyn Shaper>>,
 }
 
 impl Fonts {
@@ -59,7 +62,19 @@ impl Fonts {
         Self {
             faces,
             units_per_em,
+            shaper: None,
         }
+    }
+
+    /// Measures text with `shaper` instead, for scripts that need more than
+    /// one glyph per character. The baseline still follows the font files.
+    pub fn with_shaper(mut self, shaper: impl Shaper + 'static) -> Self {
+        self.shaper = Some(Arc::new(shaper));
+        self
+    }
+
+    pub fn shaper(&self) -> Option<&dyn Shaper> {
+        self.shaper.as_deref()
     }
 
     /// Horizontal advance of `c` in logical pixels.
@@ -72,6 +87,11 @@ impl Fonts {
 
     /// Width of a whole string in logical pixels.
     pub fn width(&self, face: Face, text: &str, size: f32) -> f32 {
+        if let Some(shaper) = &self.shaper {
+            let chars: Vec<char> = text.chars().collect();
+            let shaped = shaper.shape(&chars, &vec![face; chars.len()], size);
+            return shaped.iter().map(|c| c.width).sum();
+        }
         text.chars().map(|c| self.advance(face, c, size)).sum()
     }
 

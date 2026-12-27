@@ -23,6 +23,8 @@ images = ["dep:arboard", "dep:png", "dep:imagesize", "dep:image"]
 
 [dependencies]
 ab_glyph = "^0.2"
+# Letters with their marks move and are deleted as one.
+unicode-segmentation = "^1.12"
 pulldown-cmark = { version = "^0.13", default-features = false, features = ["html"] }
 # Instant / SystemTime that also work in the browser.
 web-time = "^1.1"

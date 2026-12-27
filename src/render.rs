@@ -101,21 +101,31 @@ pub fn draw_pages(frame: &mut Frame, layout: &Layout, palette: &Palette) {
     }
 }
 
-/// Characters `j..k` of a line: the text, and each glyph at its measured x.
+/// Characters `j..k` of a line, which all run in one direction: the text, and
+/// each glyph at its measured x.
 fn text_run(
     fonts: &Fonts,
     chars: &[char],
     line: &Line,
-    (j, k): (usize, usize),
+    (mut j, mut k): (usize, usize),
     face: Face,
     color: Color,
 ) -> TextRun {
     let base = baseline(fonts, face, line);
+    let is_space = |c: char| c.is_whitespace() || c == SOFT;
+    let is_shaped = fonts.shaper().is_some();
+    if is_shaped {
+        // Spaces around the text show nothing, and a UI framework may put
+        // them on the other side of it.
+        while j < k && is_space(chars[j]) {
+            j += 1;
+        }
+        while k > j && is_space(chars[k - 1]) {
+            k -= 1;
+        }
+    }
     let glyphs = (j..k)
-        .filter(|&i| {
-            let c = chars[i];
-            !(c.is_whitespace() || c == SOFT)
-        })
+        .filter(|&i| !is_shaped && !is_space(chars[i]))
         .map(|i| PlacedGlyph {
             id: fonts.glyph_id(face, chars[i]),
             x: line.xs[i - line.start],
@@ -132,7 +142,9 @@ fn text_run(
     }
     TextRun {
         content,
-        origin: Point::new(line.xs[j - line.start], line.y),
+        rtl: j < k && line.level(j) % 2 == 1,
+        origin: Point::new(line.extent(j, k).0, line.y),
+        baseline: base,
         line_height: line.height,
         face,
         size: line.size,
@@ -168,11 +180,14 @@ pub fn draw_document(
                     continue;
                 }
                 let mut k = j + 1;
-                while k < line.end && block.styles[k].code && block.chars[k] != '\n' {
+                while k < line.end
+                    && block.styles[k].code
+                    && block.chars[k] != '\n'
+                    && line.level(k) == line.level(j)
+                {
                     k += 1;
                 }
-                let x0 = line.xs[j - line.start];
-                let x1 = line.xs[k - line.start];
+                let (x0, x1) = line.extent(j, k);
                 let pad = line.height * 0.09;
                 frame.fill_rectangle(
                     Point::new(x0 - 2.0, line.y + pad),
@@ -205,8 +220,7 @@ pub fn draw_document(
             let style = &block.styles[j];
 
             if c == OBJ {
-                let x0 = line.xs[j - line.start];
-                let x1 = line.xs[j + 1 - line.start];
+                let (x0, x1) = line.extent(j, j + 1);
                 let inset = line.height * 0.22;
                 let color = if style.link.is_some() {
                     palette.link
@@ -231,13 +245,13 @@ pub fn draw_document(
                 && !matches!(block.chars[k], '\n' | OBJ)
                 && block.styles[k] == *style
                 && highlight(k) == run_color
+                && line.level(k) == line.level(j)
                 && !line.images.iter().any(|(s, _)| *s == k)
             {
                 k += 1;
             }
 
-            let x0 = line.xs[j - line.start];
-            let x1 = line.xs[k - line.start];
+            let (x0, x1) = line.extent(j, k);
             let color = if style.link.is_some() {
                 palette.link
             } else if style.image.is_some() || style.html {
@@ -249,7 +263,7 @@ pub fn draw_document(
             let face = face_for(block.leaf, style);
             let fonts = frame.fonts().clone();
             let run = text_run(&fonts, &block.chars, line, (j, k), face, color);
-            if !run.glyphs.is_empty() {
+            if !run.content.trim().is_empty() {
                 let bounds = Rectangle::new(
                     Point::new(x0, line.y),
                     Size::new((x1 - x0).max(line.size), line.height),
@@ -372,17 +386,43 @@ pub fn draw_selection(frame: &mut Frame, layout: &Layout, selection: Selection, 
 
         let continues =
             line.block < b.block || b.offset > line.end || (b.offset == line.end && !line.last);
-        let x0 = line.xs[start - line.start];
-        let x1 = line.xs[end - line.start];
         let extra = if continues { line.size * 0.4 } else { 0.0 };
-        let width = x1 - x0 + extra;
 
-        if width > 0.5 {
-            frame.fill_rectangle(
-                Point::new(x0, line.y),
-                Size::new(width, line.height),
-                palette.selection,
-            );
+        // Mixed text can stand in several pieces.
+        let mut pieces: Vec<(f32, f32)> = Vec::new();
+        let mut j = start;
+        while j < end {
+            let mut k = j + 1;
+            while k < end && line.level(k) == line.level(j) {
+                k += 1;
+            }
+            pieces.push(line.extent(j, k));
+            j = k;
+        }
+        if pieces.is_empty() {
+            pieces.push(line.extent(start, start));
+        }
+        pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        pieces.dedup_by(|next, piece| {
+            let joined = next.0 - piece.1 < 0.5;
+            if joined {
+                piece.1 = piece.1.max(next.1);
+            }
+            joined
+        });
+        if line.rtl {
+            pieces[0].0 -= extra;
+        } else if let Some(last) = pieces.last_mut() {
+            last.1 += extra;
+        }
+        for (x0, x1) in pieces {
+            if x1 - x0 > 0.5 {
+                frame.fill_rectangle(
+                    Point::new(x0, line.y),
+                    Size::new(x1 - x0, line.height),
+                    palette.selection,
+                );
+            }
         }
     }
 }

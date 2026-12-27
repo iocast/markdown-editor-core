@@ -5,6 +5,12 @@ Format: Keep a Changelog (https://keepachangelog.com), versioning: Semantic Vers
 
 ## [Unreleased]
 
+### Added
+- `Shaper` and `Fonts::with_shaper`: the UI framework measures the text, for scripts that join letters, run from right to left or need a system font. Right-to-left paragraphs, lists, task lists and quotes start on the right
+
+### Changed
+- The caret moves over a letter with its accents, or an emoji of several characters, as one; Backspace and Delete remove it as one
+
 ## [0.2.0] - 2026-11-22
 
 ### Added

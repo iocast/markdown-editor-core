@@ -17,6 +17,7 @@ mod table;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Soft line break (a line ending inside a paragraph).
 pub const SOFT: char = '\u{2028}';
@@ -423,6 +424,26 @@ impl Default for Document {
     }
 }
 
+/// How far a letter with its marks, or an emoji of several characters, is
+/// looked for.
+const LONGEST_UNIT: usize = 32;
+
+/// Start of the unit (grapheme cluster) that ends at `offset`.
+fn unit_before(chars: &[char], offset: usize) -> usize {
+    let from = offset.saturating_sub(LONGEST_UNIT);
+    let text: String = chars[from..offset].iter().collect();
+    let last = text.graphemes(true).next_back();
+    offset - last.map_or(1, |unit| unit.chars().count())
+}
+
+/// End of the unit (grapheme cluster) that starts at `offset`.
+fn unit_after(chars: &[char], offset: usize) -> usize {
+    let to = chars.len().min(offset + LONGEST_UNIT);
+    let text: String = chars[offset..to].iter().collect();
+    let first = text.graphemes(true).next();
+    offset + first.map_or(1, |unit| unit.chars().count())
+}
+
 impl Document {
     pub fn start(&self) -> Pos {
         Pos::new(0, 0)
@@ -827,7 +848,8 @@ impl Document {
 
     pub fn prev_pos(&self, pos: Pos) -> Pos {
         if pos.offset > 0 {
-            Pos::new(pos.block, pos.offset - 1)
+            let chars = &self.blocks[pos.block].chars;
+            Pos::new(pos.block, unit_before(chars, pos.offset))
         } else if pos.block > 0 {
             Pos::new(pos.block - 1, self.blocks[pos.block - 1].len())
         } else {
@@ -837,7 +859,8 @@ impl Document {
 
     pub fn next_pos(&self, pos: Pos) -> Pos {
         if pos.offset < self.blocks[pos.block].len() {
-            Pos::new(pos.block, pos.offset + 1)
+            let chars = &self.blocks[pos.block].chars;
+            Pos::new(pos.block, unit_after(chars, pos.offset))
         } else if pos.block + 1 < self.blocks.len() {
             Pos::new(pos.block + 1, 0)
         } else {

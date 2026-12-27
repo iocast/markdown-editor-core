@@ -577,6 +577,19 @@ impl EditorCore {
         let collapsed = a == b;
         let mut vertical = false;
 
+        // Left and Right follow the text on the screen, so they change places
+        // in a paragraph that runs from right to left.
+        let rtl = {
+            let layout = self.layout.borrow();
+            let line = layout.line_for(head).map(|index| &layout.lines[index]);
+            line.is_some_and(|line| line.rtl)
+        };
+        let motion = match motion {
+            Motion::Left if rtl => Motion::Right,
+            Motion::Right if rtl => Motion::Left,
+            motion => motion,
+        };
+
         let target = match motion {
             Motion::Left => {
                 if !extend && !collapsed {
@@ -1021,7 +1034,7 @@ impl EditorCore {
         let from = if by_word {
             self.doc.word_left(pos)
         } else {
-            Pos::new(pos.block, pos.offset - 1)
+            self.doc.prev_pos(pos)
         };
         let from = if from.block == pos.block {
             from
@@ -1060,7 +1073,7 @@ impl EditorCore {
         let to = if by_word {
             self.doc.word_right(pos)
         } else {
-            Pos::new(pos.block, pos.offset + 1)
+            self.doc.next_pos(pos)
         };
         let to = if to.block == pos.block {
             to
