@@ -1,6 +1,6 @@
 //! Images inside text: sizes, line heights and placement.
 
-use super::{BlockMetrics, Decor, IMAGE_GAP, ImageLookup, Layout};
+use super::{BlockMetrics, Decor, IMAGE_GAP, ImageLookup, Layout, Row};
 use crate::doc::Block;
 use crate::images::LoadedImage;
 
@@ -88,21 +88,21 @@ pub fn row_height(
     (height, image_height)
 }
 
-/// Images of the visual line `start..end` drawn at `x0` (line start) and
+/// Images of the visual line `row` drawn at `x0` (line start) and
 /// `y`; returns the character ranges they replace.
 pub fn place_images(
     layout: &mut Layout,
     runs: &[ImageRun],
-    (start, end): (usize, usize),
-    xs: &[f32],
+    row: &Row,
     x0: f32,
     bottom: f32,
 ) -> Vec<(usize, usize)> {
+    let (start, end) = (row.start, row.end);
     let mut ranges = Vec::new();
     for run in runs {
         if run.start >= start && run.start < end {
             layout.decor.push(Decor::Image {
-                x: x0 + xs[run.start - start],
+                x: x0 + row.boxes[run.start - start].left,
                 y: bottom - run.height,
                 w: run.width,
                 h: run.height,

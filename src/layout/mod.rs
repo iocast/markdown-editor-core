@@ -19,6 +19,7 @@ use crate::fonts::{Face, Fonts};
 use crate::geometry::{Color, Size};
 use crate::images::LoadedImage;
 use crate::page::Paper;
+use crate::shape::{self, ShapedChar};
 use crate::style::EditorStyle;
 use std::collections::HashMap;
 
@@ -126,6 +127,13 @@ pub struct Line {
     pub end: usize,
     /// x of every caret position `start..=end`.
     pub xs: Vec<f32>,
+    /// Where each character `start..end` stands. In mixed text, neighbours
+    /// need not stand side by side.
+    pub boxes: Vec<CharBox>,
+    /// Whether the line runs from right to left.
+    pub rtl: bool,
+    /// Whether a space or line break ends the line, not a break within words.
+    pub break_is_space: bool,
     pub y: f32,
     pub height: f32,
     pub size: f32,
@@ -138,6 +146,28 @@ pub struct Line {
     pub images: Vec<(usize, usize)>,
     /// The table cell showing this line.
     pub cell: Option<CellBox>,
+}
+
+impl Line {
+    /// Left and right edge of the characters `j..k`, which stand side by side.
+    pub fn extent(&self, j: usize, k: usize) -> (f32, f32) {
+        let boxes = &self.boxes[j - self.start..k - self.start];
+        let left = boxes.iter().map(|b| b.left).fold(f32::INFINITY, f32::min);
+        let right = boxes
+            .iter()
+            .map(|b| b.right)
+            .fold(f32::NEG_INFINITY, f32::max);
+        if boxes.is_empty() {
+            let x = self.xs[j - self.start];
+            return (x, x);
+        }
+        (left, right)
+    }
+
+    /// Bidirectional level of the character at `i`.
+    pub fn level(&self, i: usize) -> u8 {
+        self.boxes[i - self.start].level
+    }
 }
 
 /// Area of a table cell.
@@ -339,6 +369,7 @@ struct Pass<'a> {
     style: &'a EditorStyle,
     z: f32,
     text_x: f32,
+    text_w: f32,
     layout: Layout,
     flow: Flow,
     numbers: HashMap<u64, u64>,
@@ -347,6 +378,15 @@ struct Pass<'a> {
 }
 
 impl Pass<'_> {
+    /// The place of something `w` wide at `x`, on the other side if `rtl`.
+    fn side(&self, x: f32, w: f32, rtl: bool) -> f32 {
+        if rtl {
+            2.0 * self.text_x + self.text_w - x - w
+        } else {
+            x
+        }
+    }
+
     /// Bars of the block quotes around one visual row of `block`.
     fn quote_bars(&mut self, block: &Block, indent: &[f32], first: bool, top: f32, bottom: f32) {
         let z = self.z;
@@ -355,6 +395,7 @@ impl Pass<'_> {
                 continue;
             };
             let x = self.text_x + indent[depth] + 2.0 * z;
+            let x = self.side(x, 3.0 * z, block_is_rtl(self.fonts, block));
             let from = match self.bars.get(id) {
                 Some((page, end)) if *page == self.flow.page && first => *end,
                 _ => top,
@@ -376,6 +417,7 @@ impl Pass<'_> {
         let p = &self.style.palette;
         let z = self.z;
         let doc = self.doc;
+        let rtl = block_is_rtl(self.fonts, &doc.blocks[index]);
         let mut level = 0;
         for (depth, container) in doc.blocks[index].containers.iter().enumerate() {
             let Container::Item { list, task, .. } = container else {
@@ -387,7 +429,7 @@ impl Pass<'_> {
                 let marker_height = m.line_height;
                 if let Some(checked) = task {
                     let size = (marker_size * 0.95).round();
-                    let x = right - 10.0 * z - size;
+                    let x = self.side(right - 10.0 * z - size, size, rtl);
                     let y = marker_y + ((marker_height - size) / 2.0).max(0.0);
                     self.layout.decor.push(Decor::Checkbox {
                         x,
@@ -418,7 +460,7 @@ impl Pass<'_> {
                     let offset = if list.ordered { 8.0 } else { 12.0 } * z;
                     self.layout.decor.push(Decor::Marker {
                         text,
-                        x: right - offset - text_width,
+                        x: self.side(right - offset - text_width, text_width, rtl),
                         y: marker_y,
                         size: marker_size,
                         height: marker_height,
@@ -490,6 +532,7 @@ pub fn compute(
         style,
         z,
         text_x,
+        text_w,
         layout: Layout {
             fill,
             ..Layout::default()
@@ -557,6 +600,7 @@ pub fn compute(
             continue;
         }
 
+        let left = pass.side(left, width, block_is_rtl(fonts, block));
         let raw = block.leaf.is_raw();
         let pad = if raw { CODE_PAD * z } else { 0.0 };
         let (image_sizes, image_runs) = block_images(
@@ -566,15 +610,16 @@ pub fn compute(
             width,
             pass.flow.usable_height() - m.line_height,
         );
+        let inner = (if raw { width - 2.0 * pad } else { width }).max(1.0);
         let rows = if block.leaf == Leaf::Rule {
-            vec![(0, 0, vec![0.0])]
+            vec![place(&[], &[], (0, 0), false)]
         } else {
-            let inner = if raw { width - 2.0 * pad } else { width };
-            wrap(block, fonts, &m, inner.max(1.0), &image_sizes)
+            wrap(block, fonts, &m, inner, &image_sizes)
         };
         let count = rows.len();
 
-        for (row, (start, end, xs)) in rows.into_iter().enumerate() {
+        for (row, content) in rows.into_iter().enumerate() {
+            let (start, end) = (content.start, content.end);
             let first = row == 0;
             let last = row + 1 == count;
             let top_pad = if first { pad } else { 0.0 };
@@ -624,12 +669,16 @@ pub fn compute(
                 pass.markers(index, &indent, &m, marker_y);
             }
 
-            let x0 = left + if raw { pad } else { 0.0 };
+            let shift = if content.rtl {
+                inner - content.width
+            } else {
+                0.0
+            };
+            let x0 = left + if raw { pad } else { 0.0 } + shift;
             let line_images = place_images(
                 &mut pass.layout,
                 &image_runs,
-                (start, end),
-                &xs,
+                &content,
                 x0,
                 y + row_height - IMAGE_GAP * z,
             );
@@ -638,7 +687,10 @@ pub fn compute(
                 block: index,
                 start,
                 end,
-                xs: xs.into_iter().map(|x| x + x0).collect(),
+                xs: content.caret_positions(x0),
+                boxes: content.boxes_at(x0),
+                rtl: content.rtl,
+                break_is_space: ends_with_space(block, end),
                 y,
                 height: row_height,
                 size: m.size,
@@ -690,10 +742,177 @@ pub fn compute(
     layout
 }
 
-/// A wrapped line: `(start, end, xs)`.
-type Row = (usize, usize, Vec<f32>);
+/// The place of a character on its line: its left and right edge, and its
+/// bidirectional level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CharBox {
+    pub left: f32,
+    pub right: f32,
+    pub level: u8,
+}
 
-/// Breaks a block into lines with x positions relative to the line start.
+/// A wrapped line of a block, with positions relative to its left edge.
+struct Row {
+    start: usize,
+    end: usize,
+    /// The caret positions `start..=end`.
+    xs: Vec<f32>,
+    boxes: Vec<CharBox>,
+    width: f32,
+    rtl: bool,
+}
+
+impl Row {
+    fn caret_positions(&self, x0: f32) -> Vec<f32> {
+        self.xs.iter().map(|x| x + x0).collect()
+    }
+
+    fn boxes_at(&self, x0: f32) -> Vec<CharBox> {
+        let moved = |b: &CharBox| CharBox {
+            left: b.left + x0,
+            right: b.right + x0,
+            level: b.level,
+        };
+        self.boxes.iter().map(moved).collect()
+    }
+}
+
+/// What a character takes up, and what may happen around it.
+struct Measured {
+    shaped: ShapedChar,
+    /// A space at the end of a line may stand out over its edge.
+    hangs: bool,
+}
+
+/// Measures each character of a block.
+fn measure(
+    block: &Block,
+    fonts: &Fonts,
+    m: &BlockMetrics,
+    images: &[Option<(f32, f32)>],
+) -> Vec<Measured> {
+    let chars = &block.chars;
+    let image = |i: usize| images.get(i).copied().flatten();
+    let space = |i: usize| (chars[i] == ' ' || chars[i] == SOFT) && image(i).is_none();
+    let plain = |i: usize| match image(i) {
+        Some((w, _)) => w,
+        None => advance(fonts, block.leaf, &block.styles[i], chars[i], m.size),
+    };
+    let Some(shaper) = fonts.shaper() else {
+        return (0..chars.len())
+            .map(|i| Measured {
+                shaped: ShapedChar {
+                    width: plain(i),
+                    level: 0,
+                    break_after: space(i),
+                    caret: true,
+                },
+                hangs: space(i),
+            })
+            .collect();
+    };
+
+    let faces: Vec<Face> = block
+        .styles
+        .iter()
+        .map(|s| face_for(block.leaf, s))
+        .collect();
+    let text: Vec<char> = chars
+        .iter()
+        .map(|&c| if matches!(c, SOFT | '\t') { ' ' } else { c })
+        .collect();
+    let mut measured = Vec::with_capacity(chars.len());
+    let mut start = 0;
+    while start < chars.len() {
+        let end = (start..chars.len())
+            .find(|&i| chars[i] == '\n')
+            .unwrap_or(chars.len());
+        let shaped = shaper.shape(&text[start..end], &faces[start..end], m.size);
+        for (i, shaped) in (start..end).zip(shaped.iter()) {
+            let mut shaped = *shaped;
+            // Drawn by the layout, not as text.
+            if image(i).is_some() || matches!(chars[i], OBJ | '\t') {
+                shaped.width = plain(i);
+                shaped.caret = true;
+            }
+            measured.push(Measured {
+                shaped,
+                hangs: space(i),
+            });
+        }
+        if end < chars.len() {
+            measured.push(Measured {
+                shaped: ShapedChar {
+                    width: 0.0,
+                    level: 0,
+                    break_after: false,
+                    caret: true,
+                },
+                hangs: false,
+            });
+        }
+        start = end + 1;
+    }
+    measured
+}
+
+/// Puts the characters `start..end` of a line in their visual order.
+fn place(chars: &[char], measured: &[Measured], (start, end): (usize, usize), rtl: bool) -> Row {
+    let line = &measured[start..end];
+    let mut levels: Vec<u8> = line.iter().map(|c| c.shaped.level).collect();
+    // Spaces at the end of a line stand where the line ends.
+    for i in (0..line.len()).rev() {
+        if !(line[i].hangs || chars[start + i] == '\n') {
+            break;
+        }
+        levels[i] = u8::from(rtl);
+    }
+
+    let mut boxes = vec![
+        CharBox {
+            left: 0.0,
+            right: 0.0,
+            level: 0
+        };
+        line.len()
+    ];
+    let mut x = 0.0;
+    for i in shape::visual_order(&levels) {
+        let right = x + line[i].shaped.width;
+        boxes[i] = CharBox {
+            left: x,
+            right,
+            level: levels[i],
+        };
+        x = right;
+    }
+
+    let mut xs = Vec::with_capacity(line.len() + 1);
+    let mut unit = 0;
+    for (i, b) in boxes.iter().enumerate() {
+        if line[i].shaped.caret {
+            unit = i;
+            xs.push(if b.level % 2 == 1 { b.right } else { b.left });
+        } else {
+            xs.push(xs.last().copied().unwrap_or(0.0));
+        }
+    }
+    xs.push(match boxes.get(unit) {
+        Some(b) if b.level % 2 == 1 => b.left,
+        Some(_) => boxes[unit..].iter().map(|b| b.right).fold(0.0, f32::max),
+        None => 0.0,
+    });
+    Row {
+        start,
+        end,
+        xs,
+        boxes,
+        width: x,
+        rtl,
+    }
+}
+
+/// Breaks a block into lines.
 fn wrap(
     block: &Block,
     fonts: &Fonts,
@@ -703,63 +922,58 @@ fn wrap(
 ) -> Vec<Row> {
     let chars = &block.chars;
     let len = chars.len();
-    let advance_at = |i: usize| -> f32 {
-        match images.get(i).copied().flatten() {
-            Some((w, _)) => w,
-            None => advance(fonts, block.leaf, &block.styles[i], chars[i], m.size),
-        }
+    let measured = measure(block, fonts, m, images);
+    // The direction of the text up to the next line break in the block.
+    let direction = |from: usize| {
+        let to = (from..len).find(|&i| chars[i] == '\n').unwrap_or(len);
+        fonts.shaper().is_some() && shape::is_rtl(&chars[from..to])
     };
-    let breakable = |i: usize| {
-        (chars[i] == ' ' || chars[i] == SOFT) && images.get(i).copied().flatten().is_none()
-    };
-
+    let mut rtl = direction(0);
     let mut rows = Vec::new();
     let mut start = 0usize;
     let mut x = 0.0f32;
-    let mut xs = vec![0.0f32];
-    let mut last_space: Option<usize> = None;
+    let mut last_break: Option<usize> = None;
     let mut i = 0usize;
 
     while i < len {
-        let c = chars[i];
-
-        if c == '\n' {
-            xs.push(x);
-            rows.push((start, i + 1, std::mem::replace(&mut xs, vec![0.0])));
-            start = i + 1;
-            x = 0.0;
-            last_space = None;
+        if chars[i] == '\n' {
+            rows.push(place(chars, &measured, (start, i + 1), rtl));
             i += 1;
+            start = i;
+            rtl = direction(i);
+            x = 0.0;
+            last_break = None;
             continue;
         }
 
-        let w = advance_at(i);
-
-        if !breakable(i) && i > start && w > 0.0 && x + w > width {
-            let brk = match last_space {
-                Some(space) => space + 1,
-                None => i,
-            };
-            xs.truncate(brk - start + 1);
-            rows.push((start, brk, std::mem::replace(&mut xs, vec![0.0])));
+        let c = &measured[i];
+        let w = c.shaped.width;
+        if !c.hangs && i > start && w > 0.0 && x + w > width {
+            let brk = last_break.map_or(i, |at| at + 1);
+            rows.push(place(chars, &measured, (start, brk), rtl));
             start = brk;
-            x = 0.0;
-            last_space = None;
-            for j in start..i {
-                x += advance_at(j);
-                xs.push(x);
-            }
+            x = measured[start..i].iter().map(|c| c.shaped.width).sum();
+            last_break = None;
             continue;
         }
 
         x += w;
-        xs.push(x);
-        if breakable(i) {
-            last_space = Some(i);
+        if c.shaped.break_after {
+            last_break = Some(i);
         }
         i += 1;
     }
 
-    rows.push((start, len, xs));
+    rows.push(place(chars, &measured, (start, len), rtl));
     rows
+}
+
+/// Whether the character before `end` is a space or line break.
+fn ends_with_space(block: &Block, end: usize) -> bool {
+    end == 0 || block.chars[end - 1].is_whitespace()
+}
+
+/// Whether the block runs from right to left.
+fn block_is_rtl(fonts: &Fonts, block: &Block) -> bool {
+    fonts.shaper().is_some() && !block.leaf.is_plain() && shape::is_rtl(&block.chars)
 }

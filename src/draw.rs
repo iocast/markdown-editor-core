@@ -115,14 +115,20 @@ pub struct PlacedGlyph {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextRun {
     pub content: String,
+    /// Whether the text runs from right to left. Only with a shaper; all of
+    /// the text then runs in this direction, whatever its characters.
+    pub rtl: bool,
     /// Top-left of the line box.
     pub origin: Point,
+    /// y of the baseline.
+    pub baseline: f32,
     pub line_height: f32,
     pub face: Face,
     /// Font size in pixels.
     pub size: f32,
     pub color: Color,
-    /// The visible glyphs (whitespace has none).
+    /// The visible glyphs (whitespace has none). Empty with a shaper: the UI
+    /// framework then shapes the text itself.
     pub glyphs: Vec<PlacedGlyph>,
 }
 
@@ -656,8 +662,9 @@ impl Frame {
 
         let mut glyphs = Vec::with_capacity(text.content.len());
         let mut pen = x;
+        let is_shaped = self.fonts.shaper().is_some();
         for c in text.content.chars() {
-            if !c.is_whitespace() {
+            if !c.is_whitespace() && !is_shaped {
                 glyphs.push(PlacedGlyph {
                     id: self.fonts.glyph_id(text.font, c),
                     x: pen,
@@ -669,8 +676,10 @@ impl Frame {
         let bounds = Rectangle::new(Point::new(x, top), Size::new(width, line_height));
         self.draw_run(
             TextRun {
+                rtl: is_shaped && crate::shape::is_rtl(&text.content.chars().collect::<Vec<_>>()),
                 content: text.content,
                 origin: Point::new(x, top),
+                baseline,
                 line_height,
                 face: text.font,
                 size: text.size,

@@ -36,7 +36,7 @@ impl Pass<'_> {
                 let (sizes, _) = block_images(block, images, z, width, max_image_height);
                 let text = wrap(block, self.fonts, &m, f32::INFINITY, &sizes)
                     .iter()
-                    .map(|(_, _, xs)| xs.last().copied().unwrap_or(0.0))
+                    .map(|row| row.width)
                     .fold(0.0, f32::max);
                 natural[column] = natural[column].max(text + 2.0 * pad_x + border);
             }
@@ -61,7 +61,7 @@ impl Pass<'_> {
                 let lines: Vec<(Row, f32)> = wrap(block, self.fonts, &m, inner, &sizes)
                     .into_iter()
                     .map(|row| {
-                        let height = row_height(&sizes, row.0, row.1, &m, z).0;
+                        let height = row_height(&sizes, row.start, row.end, &m, z).0;
                         (row, height)
                     })
                     .collect();
@@ -121,27 +121,29 @@ impl Pass<'_> {
                 let inner = widths[column] - 2.0 * pad_x;
                 let count = lines.len();
                 let mut y = top + pad_y;
-                for (k, ((line_start, line_end, xs), height)) in lines.into_iter().enumerate() {
-                    let used = xs.last().copied().unwrap_or(0.0);
+                for (k, (row, height)) in lines.into_iter().enumerate() {
                     let shift = match align {
-                        ColumnAlign::Center => ((inner - used) / 2.0).max(0.0),
-                        ColumnAlign::Right => (inner - used).max(0.0),
+                        ColumnAlign::Center => ((inner - row.width) / 2.0).max(0.0),
+                        ColumnAlign::Right => (inner - row.width).max(0.0),
+                        ColumnAlign::None if row.rtl => (inner - row.width).max(0.0),
                         ColumnAlign::None | ColumnAlign::Left => 0.0,
                     };
                     let x0 = column_x[column] + pad_x + shift;
                     let line_images = place_images(
                         &mut self.layout,
                         &runs,
-                        (line_start, line_end),
-                        &xs,
+                        &row,
                         x0,
                         y + height - IMAGE_GAP * z,
                     );
                     self.layout.lines.push(Line {
                         block: index,
-                        start: line_start,
-                        end: line_end,
-                        xs: xs.into_iter().map(|x| x + x0).collect(),
+                        start: row.start,
+                        end: row.end,
+                        xs: row.caret_positions(x0),
+                        boxes: row.boxes_at(x0),
+                        rtl: row.rtl,
+                        break_is_space: super::ends_with_space(&doc.blocks[index], row.end),
                         y,
                         height,
                         size: m.size,
